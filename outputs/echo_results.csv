@@ -1,0 +1,13 @@
+echo_gain_db,scheme,trials,crc_pass_rate
+-10,none,40,1.0
+-10,hamming,40,1.0
+-10,hamming+interleaver,40,1.0
+-6,none,40,1.0
+-6,hamming,40,1.0
+-6,hamming+interleaver,40,1.0
+-3,none,40,1.0
+-3,hamming,40,1.0
+-3,hamming+interleaver,40,1.0
+0,none,40,0.0
+0,hamming,40,0.0
+0,hamming+interleaver,40,0.0

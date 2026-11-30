@@ -1,0 +1,23 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Environments
+.venv/
+venv/
+env/
+ENV/
+
+# Testing cache
+.pytest_cache/
+.coverage
+
+# Temporary audio captures
+*.wav
+outputs/*.wav
+
+# OS generated files
+.DS_Store
+Thumbs.db
+desktop.ini

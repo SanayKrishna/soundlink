@@ -1,0 +1,618 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>SoundLink</title>
+<link rel="icon" href="data:,">
+<style>
+/* ------------------------------------------------------------------ tokens */
+:root {
+  --bg: #0B0B0C;
+  --text: #EDEDED;
+  --text-2: #8A8A8E;
+  --line: rgba(255, 255, 255, 0.08);
+  --accent: #E8FF5A;
+  --error: #FF6B5A;
+  --sans: -apple-system, "Segoe UI Variable", "Segoe UI", Inter, sans-serif;
+  --mono: "Cascadia Mono", ui-monospace, monospace;
+
+  /* motion tokens (transitions.dev) */
+  --ease-smooth-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur: 200ms;
+
+  --text-swap-dur: 150ms;
+  --text-swap-translate-y: 4px;
+  --text-swap-blur: 2px;
+  --text-swap-ease: ease-in-out;
+
+  --tabs-dur: 250ms;
+  --tabs-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --tabs-text-muted: #8A8A8E;
+  --tabs-text-active: #EDEDED;
+  --tabs-pill-bg: rgba(255, 255, 255, 0.10);
+
+  --acc-expand: 250ms;
+  --acc-collapse: 250ms;
+  --acc-chevron: 250ms;
+  --acc-ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* success check, scaled down for an inline 14px mark */
+  --check-opacity-dur: 300ms;
+  --check-rotate-dur: 400ms;
+  --check-rotate-from: 40deg;
+  --check-bob-dur: 400ms;
+  --check-y-amount: 6px;
+  --check-blur-dur: 300ms;
+  --check-blur-from: 4px;
+  --check-path-dur: 400ms;
+  --check-path-delay: 80ms;
+  --check-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --check-ease-opacity: cubic-bezier(0.22, 1, 0.36, 1);
+  --check-ease-rotate: cubic-bezier(0.22, 1, 0.36, 1);
+  --check-ease-bob: cubic-bezier(0.34, 1.35, 0.64, 1);
+  --check-ease-path: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* -------------------------------------------------------------------- base */
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { background: var(--bg); color-scheme: dark; }
+body {
+  background: var(--bg); color: var(--text); font-family: var(--sans);
+  min-height: 100vh; -webkit-font-smoothing: antialiased;
+}
+main { max-width: 560px; min-height: 100vh; margin: 0 auto; padding: 24px; display: flex; flex-direction: column; }
+button, input { font: inherit; color: inherit; }
+button { background: none; border: 0; cursor: pointer; }
+button:disabled { cursor: default; }
+:focus { outline: none; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 12px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+[hidden] { display: none !important; }
+::selection { background: var(--accent); color: #000; }
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+.wordmark { font-size: 13px; letter-spacing: 0.02em; color: var(--text-2); }
+.stack { margin-top: clamp(24px, 7vh, 96px); display: flex; flex-direction: column; align-items: stretch; }
+
+/* ------------------------------------------- mode toggle (tabs sliding) */
+.t-tabs {
+  position: relative; display: inline-flex; align-items: center; gap: 0; align-self: center;
+  padding: 4px; border-radius: 999px; border: 1px solid var(--line);
+}
+.t-tab {
+  position: relative; z-index: 1; height: 32px; width: 104px; border-radius: 999px; font-size: 14px;
+  color: var(--tabs-text-muted); transition: color var(--tabs-dur) var(--tabs-ease);
+}
+.t-tab:not([aria-selected="true"]):not(:disabled):hover, .t-tab[aria-selected="true"] { color: var(--tabs-text-active); }
+.t-tab:disabled:not([aria-selected="true"]) { opacity: 0.5; }
+.t-tabs-pill {
+  position: absolute; top: 4px; left: 0; height: 32px; width: 0; z-index: 0; pointer-events: none;
+  background: var(--tabs-pill-bg); border-radius: 999px; transform: translateX(0);
+  transition: transform var(--tabs-dur) var(--tabs-ease), width var(--tabs-dur) var(--tabs-ease);
+  will-change: transform, width;
+}
+
+/* --------------------------------------------------- stage (signal canvas) */
+canvas { display: block; width: 100%; height: 176px; margin-top: 32px; }
+
+/* status line (text states swap) */
+.status { margin-top: 16px; min-height: 24px; text-align: center; font-size: 14px; line-height: 24px;
+          color: var(--text-2); transition: color var(--dur) var(--ease-smooth-out); }
+.status.err { color: var(--error); }
+.t-text-swap {
+  display: inline-block; transform: translateY(0); filter: blur(0); opacity: 1;
+  transition: transform var(--text-swap-dur) var(--text-swap-ease), filter var(--text-swap-dur) var(--text-swap-ease),
+              opacity var(--text-swap-dur) var(--text-swap-ease);
+  will-change: transform, filter, opacity;
+}
+.t-text-swap.is-exit { transform: translateY(calc(var(--text-swap-translate-y) * -1)); filter: blur(var(--text-swap-blur)); opacity: 0; }
+.t-text-swap.is-enter-start { transform: translateY(var(--text-swap-translate-y)); filter: blur(var(--text-swap-blur)); opacity: 0; transition: none; }
+
+/* ------------------------------------------------------------------- send */
+.panel { margin-top: 24px; }
+.field { position: relative; border-bottom: 1px solid var(--line); }
+.field::after {                       /* 2px accent focus indicator that draws in from the centre */
+  content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: var(--accent);
+  transform: scaleX(0); transition: transform var(--dur) var(--ease-smooth-out); pointer-events: none;
+}
+.field:focus-within::after { transform: scaleX(1); }
+#msg {
+  display: block; width: 100%; background: none; border: 0; border-radius: 0; padding: 8px 0;
+  font-size: 28px; line-height: 1.3; caret-color: var(--accent);
+}
+#msg::placeholder { color: var(--text-2); opacity: 1; }
+#msg:focus-visible { outline: none; }
+.meta { display: flex; justify-content: space-between; margin-top: 8px; font-size: 12px; color: var(--text-2); }
+.primary {
+  display: block; margin: 32px auto 0; height: 48px; min-width: 144px; padding: 0 40px; border-radius: 999px;
+  background: var(--accent); color: #000; font-size: 15px; font-weight: 600; border: 1px solid var(--accent);
+  transition: background-color var(--dur) var(--ease-smooth-out), color var(--dur) var(--ease-smooth-out),
+              border-color var(--dur) var(--ease-smooth-out), transform var(--dur) var(--ease-smooth-out);
+}
+.primary:active:not(:disabled) { transform: scale(0.98); }
+.primary:disabled { background: transparent; color: var(--text-2); border-color: var(--line); }
+
+/* ----------------------------------------------------------------- listen */
+.ring {
+  position: relative; display: block; margin: 0 auto; width: 144px; height: 144px; border-radius: 50%;
+  border: 2px solid var(--accent); font-size: 15px; letter-spacing: 0.02em;
+  transition: background-color var(--dur) var(--ease-smooth-out);
+}
+.ring::after {          /* live echo of the microphone level */
+  content: ""; position: absolute; inset: -10px; border-radius: 50%; border: 1px solid var(--accent);
+  opacity: 0; transform: scale(calc(1 + var(--level, 0) * 0.12));
+  transition: transform 120ms linear, opacity var(--dur) var(--ease-smooth-out); pointer-events: none;
+}
+.ring[aria-pressed="true"] { background: rgba(232, 255, 90, 0.06); }
+.ring[aria-pressed="true"]::after { opacity: 0.4; }
+.ring:hover:not(:disabled) { background: rgba(232, 255, 90, 0.08); }
+.ring:focus-visible { border-radius: 50%; outline-offset: 6px; }
+.ring:disabled { opacity: 0.35; }
+.hint { margin-top: 16px; text-align: center; font-size: 12px; color: var(--text-2); }
+.hint kbd { font: 12px var(--mono); padding: 1px 6px; border: 1px solid var(--line); border-radius: 6px; margin-right: 8px; }
+
+/* ----------------------------------------------------------------- result */
+.result { margin-top: 32px; text-align: center; }
+.out { font-size: 32px; line-height: 1.25; overflow-wrap: anywhere; white-space: pre-wrap; text-wrap: balance; }
+.out span { display: inline-block; white-space: pre; opacity: 0; filter: blur(3px); transform: translateY(4px);
+            animation: char-in 240ms var(--ease-smooth-out) forwards; }
+@keyframes char-in { to { opacity: 1; filter: blur(0); transform: translateY(0); } }
+.facts { margin-top: 16px; display: flex; justify-content: center; align-items: center; gap: 8px;
+         font-size: 12px; color: var(--text-2); min-height: 16px; }
+.facts .sep { opacity: 0.6; }
+
+/* success check (transitions.dev) */
+.t-success-check { display: inline-block; transform-origin: center; opacity: 0; will-change: transform, opacity, filter; }
+.t-success-check svg { display: block; overflow: visible; }
+.t-success-check svg path { stroke-dasharray: 15; stroke-dashoffset: 15; }
+.t-success-check[data-state="in"] {
+  animation: t-check-fade var(--check-opacity-dur) var(--check-ease-opacity) forwards,
+             t-check-rotate var(--check-rotate-dur) var(--check-ease-rotate) forwards,
+             t-check-blur var(--check-blur-dur) var(--check-ease-out) forwards,
+             t-check-bob var(--check-bob-dur) var(--check-ease-bob) forwards;
+}
+.t-success-check[data-state="in"] svg path { animation: t-check-draw var(--check-path-dur) var(--check-ease-path) var(--check-path-delay, 0ms) forwards; }
+@keyframes t-check-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes t-check-rotate { from { transform: rotate(var(--check-rotate-from)); } to { transform: rotate(0deg); } }
+@keyframes t-check-blur { from { filter: blur(var(--check-blur-from)); } to { filter: blur(0); } }
+@keyframes t-check-bob { from { translate: 0 var(--check-y-amount); } to { translate: 0 0; } }
+@keyframes t-check-draw { to { stroke-dashoffset: 0; } }
+
+/* ---------------------------------------------------------------- details */
+.t-acc { margin-top: 32px; }
+.t-acc-head { display: flex; align-items: center; gap: 8px; margin: 0 auto; padding: 4px 8px; font-size: 13px; color: var(--text-2);
+              border-radius: 8px; transition: color var(--dur) var(--ease-smooth-out); }
+.t-acc-head:hover { color: var(--text); }
+.t-acc-panel { display: grid; grid-template-rows: 0fr; transition: grid-template-rows var(--acc-collapse) var(--acc-ease); }
+.t-acc[data-open="true"] .t-acc-panel { grid-template-rows: 1fr; transition: grid-template-rows var(--acc-expand) var(--acc-ease); }
+.t-acc-panel-inner { overflow: hidden; opacity: 0; filter: blur(2px);
+                     transition: opacity var(--acc-collapse) var(--acc-ease), filter var(--acc-collapse) var(--acc-ease); }
+.t-acc[data-open="true"] .t-acc-panel-inner { opacity: 1; filter: blur(0);
+                     transition: opacity var(--acc-expand) var(--acc-ease), filter var(--acc-expand) var(--acc-ease); }
+.t-acc-chevron { display: inline-flex; transform: scaleY(1); transform-origin: center; transition: transform var(--acc-chevron) var(--acc-ease); }
+.t-acc-chevron path { vector-effect: non-scaling-stroke; }
+.t-acc[data-open="true"] .t-acc-chevron { transform: scaleY(-1); }
+.details-body { padding-top: 16px; }
+.details-body img { display: block; width: 100%; border: 1px solid var(--line); border-radius: 12px; }
+.kv { margin-top: 16px; display: grid; grid-template-columns: auto 1fr; gap: 8px 24px; font-size: 12px; }
+.kv dt { color: var(--text-2); }
+.kv dd { font-family: var(--mono); font-variant-numeric: tabular-nums; text-align: right; }
+
+/* ----------------------------------------------------------------- footer */
+.proto { margin-top: auto; padding-top: 48px; display: flex; justify-content: space-between; gap: 16px;
+         font: 12px/16px var(--mono); color: var(--text-2); }
+.proto span:last-child { white-space: nowrap; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+  .out span { opacity: 1; filter: none; transform: none; }
+  .t-success-check { opacity: 1; }
+  .t-success-check svg path { stroke-dashoffset: 0; }
+}
+</style>
+</head>
+<body>
+<main>
+  <header><span class="wordmark">SoundLink</span></header>
+
+  <div class="stack">
+    <div class="t-tabs" role="tablist" aria-label="Mode" id="seg">
+      <span class="t-tabs-pill" aria-hidden="true"></span>
+      <button class="t-tab" role="tab" id="tab-send" aria-selected="true" aria-controls="panel-send" tabindex="0">Send</button>
+      <button class="t-tab" role="tab" id="tab-listen" aria-selected="false" aria-controls="panel-listen" tabindex="-1">Listen</button>
+    </div>
+
+    <canvas id="scope" role="img" aria-label="Signal display. Two lanes show the 1800 hertz and 2400 hertz tones as they are sent or heard."></canvas>
+    <p id="status" class="status" role="status" aria-live="polite"><span class="t-text-swap" id="status-text">&nbsp;</span></p>
+
+    <section id="panel-send" class="panel" role="tabpanel" aria-labelledby="tab-send">
+      <div class="field">
+        <label for="msg" class="sr-only">Message to send</label>
+        <input id="msg" type="text" placeholder="Type a message" autocomplete="off" spellcheck="false" autofocus>
+      </div>
+      <div class="meta mono"><span id="est">&asymp; 0.0 s</span><span id="count">0 / 255</span></div>
+      <button id="send" class="primary" disabled>Send</button>
+    </section>
+
+    <section id="panel-listen" class="panel" role="tabpanel" aria-labelledby="tab-listen" hidden>
+      <button id="listen" class="ring" aria-pressed="false">Listen</button>
+      <p class="hint"><kbd>Space</kbd>to start or stop</p>
+    </section>
+
+    <section class="result" aria-live="polite">
+      <p class="sr-only" id="out-sr"></p>
+      <p class="out" id="out" aria-hidden="true"></p>
+      <p class="facts mono" id="facts"></p>
+    </section>
+
+    <div class="t-acc" id="acc" data-open="false" hidden>
+      <button class="t-acc-head" id="details-btn" aria-expanded="false" aria-controls="details">
+        <span>Details</span>
+        <span class="t-acc-chevron" aria-hidden="true">
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="none"><path d="M3.5 6 8 10l4.5-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </span>
+      </button>
+      <div class="t-acc-panel" id="details" role="region" aria-label="Details">
+        <div class="t-acc-panel-inner" inert>
+          <div class="details-body">
+            <img id="spec" alt="Spectrogram of the last recording: two horizontal bands at 1800 and 2400 hertz are the two FSK tones" src="">
+            <dl class="kv" id="kv"></dl>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <footer class="proto" aria-label="Protocol settings, which must match on both devices">
+    <span id="proto-sum">&nbsp;</span><span id="proto-fp"></span>
+  </footer>
+</main>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const COLORS = { text: css("--text"), dim: css("--text-2"), accent: css("--accent") };
+const MONO = css("--mono");
+
+/* ---------- app state ---------- */
+const app = {
+  mode: "send",            // send | listen
+  busy: false,
+  phase: "idle",           // idle | sending | listening | receiving | done | error
+  hist: [],                // listening: {a0, a1} per 50 ms poll (tone loudness 0..1)
+  flashAt: -1,             // performance.now() when the preamble was heard
+  send: null,              // {duration_s, lead_s, preamble_s, slot_s, symbol_s, bits, t0}
+  poll: null, maxPayload: 255,
+};
+
+/* ---------- status line: text states swap ---------- */
+const statusEl = $("status"), statusText = $("status-text");
+const swapDur = parseFloat(css("--text-swap-dur")) || 150;
+let want = " ", swapping = false;
+function setStatus(text, isError) {
+  want = text || " ";
+  statusEl.classList.toggle("err", !!isError);
+  if (swapping || statusText.textContent === want) return;
+  swapping = true;
+  statusText.classList.add("is-exit");
+  setTimeout(() => {
+    statusText.textContent = want;
+    statusText.classList.remove("is-exit");
+    statusText.classList.add("is-enter-start");
+    void statusText.offsetHeight;                       // reflow so the enter transition runs
+    statusText.classList.remove("is-enter-start");
+    swapping = false;
+    if (statusText.textContent !== want) setStatus(want === " " ? "" : want, statusEl.classList.contains("err"));
+  }, swapDur);
+}
+const idleStatus = () => app.mode === "send"
+  ? "Ready. Start Listen on the other device first"
+  : "Press Listen, then Send on the other device";
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  let body = null;
+  try { body = await r.json(); } catch (e) { /* no body */ }
+  return { ok: r.ok, status: r.status, body };
+}
+
+function setBusy(on) {
+  app.busy = on;
+  $("send").disabled = on || !$("msg").value.length;
+  $("msg").readOnly = on;
+  $("tab-send").disabled = on; $("tab-listen").disabled = on;
+}
+
+/* ---------- mode toggle: tabs sliding ---------- */
+const bar = $("seg"), pill = bar.querySelector(".t-tabs-pill");
+const tabs = [...bar.querySelectorAll(".t-tab")];
+function movePill(animate) {
+  const tab = $("tab-" + app.mode);
+  const apply = () => { pill.style.transform = `translateX(${tab.offsetLeft}px)`; pill.style.width = `${tab.offsetWidth}px`; };
+  if (animate) return apply();
+  const prev = pill.style.transition;                    // first paint / resize: no tween
+  pill.style.transition = "none"; apply(); void pill.offsetWidth; pill.style.transition = prev;
+}
+function setMode(mode, focus) {
+  if (app.busy || mode === app.mode) return;
+  app.mode = mode;
+  for (const t of tabs) { const on = t.id === "tab-" + mode; t.setAttribute("aria-selected", String(on)); t.tabIndex = on ? 0 : -1; }
+  for (const m of ["send", "listen"]) $("panel-" + m).hidden = m !== mode;
+  movePill(true);
+  if (focus) $("tab-" + mode).focus();
+  app.phase = "idle"; clearResult();
+  setStatus(idleStatus());
+}
+$("tab-send").onclick = () => setMode("send");
+$("tab-listen").onclick = () => setMode("listen");
+bar.addEventListener("keydown", (e) => {
+  if (e.key === "ArrowRight" || e.key === "ArrowLeft") { setMode(app.mode === "send" ? "listen" : "send", true); e.preventDefault(); }
+});
+addEventListener("resize", () => movePill(false));
+
+/* ---------- send ---------- */
+let estTimer = null;
+function updateCounter() {
+  const n = new TextEncoder().encode($("msg").value).length;
+  $("count").textContent = n + " / " + app.maxPayload;
+  $("count").style.color = n > app.maxPayload ? css("--error") : "";
+  $("send").disabled = app.busy || n === 0 || n > app.maxPayload;
+  clearTimeout(estTimer);
+  estTimer = setTimeout(async () => {
+    const r = await api("/api/estimate?n=" + n);
+    if (r.ok) $("est").innerHTML = "&asymp; " + r.body.seconds.toFixed(1) + " s";
+  }, 80);
+}
+$("msg").addEventListener("input", updateCounter);
+$("msg").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); doSend(); } });
+$("send").onclick = doSend;
+
+async function doSend() {
+  if (app.busy || $("send").disabled) return;
+  clearResult();
+  const r = await api("/api/send", { method: "POST", headers: { "Content-Type": "application/json" },
+                                      body: JSON.stringify({ text: $("msg").value }) });
+  if (r.status === 409) { setStatus("Busy", true); return; }
+  if (!r.ok) { setStatus((r.body && r.body.error) || "Could not send", true); return; }
+  app.send = Object.assign({ t0: performance.now() }, r.body);
+  app.phase = "sending";
+  setBusy(true); setStatus("Sending…");
+  startPolling();
+}
+
+/* ---------- listen ---------- */
+$("listen").onclick = toggleListen;
+async function toggleListen() {
+  if (app.phase === "listening" || app.phase === "receiving") { await api("/api/stop", { method: "POST" }); return; }
+  if (app.busy) return;
+  clearResult();
+  const r = await api("/api/listen" + location.search, { method: "POST" });     // ?demo_* is only used by --demo
+  if (r.status === 409) { setStatus("Busy", true); return; }
+  if (!r.ok) { setStatus("Could not start listening", true); return; }
+  app.phase = "listening"; app.hist = []; app.flashAt = -1;
+  setBusy(true);
+  $("listen").setAttribute("aria-pressed", "true"); $("listen").textContent = "Stop";
+  setStatus("Listening… press Send on the other device");
+  startPolling();
+}
+document.addEventListener("keydown", (e) => {
+  if (e.code !== "Space" || app.mode !== "listen") return;
+  if (e.target && e.target.tagName === "INPUT") return;
+  e.preventDefault();
+  if (!e.repeat) toggleListen();
+});
+document.addEventListener("keyup", (e) => { if (e.code === "Space" && app.mode === "listen") e.preventDefault(); });
+
+/* ---------- polling (only while an operation runs) ---------- */
+function startPolling() { stopPolling(); app.poll = setInterval(pollOnce, 50); }
+function stopPolling() { clearInterval(app.poll); app.poll = null; }
+let polling = false;
+async function pollOnce() {
+  if (polling) return;
+  polling = true;
+  try {
+    const { body: s } = await api("/api/status");
+    if (!s) return;
+    document.documentElement.style.setProperty("--level", Math.min(1, Math.sqrt(s.level) * 2.5).toFixed(3));
+    if (app.phase === "listening" || app.phase === "receiving") {
+      app.hist.push({ a0: s.tones[0], a1: s.tones[1] }); if (app.hist.length > 160) app.hist.shift();
+      if (s.state === "receiving" && app.phase === "listening") { app.phase = "receiving"; app.flashAt = performance.now(); }
+      if (s.state === "listening" || s.state === "receiving") setStatus(s.message);
+    }
+    if (!["sending", "listening", "receiving"].includes(s.state)) await finish(s);       // operation ended
+  } finally { polling = false; }
+}
+
+async function finish(s) {
+  stopPolling();
+  const wasSend = app.phase === "sending";
+  setBusy(false);
+  document.documentElement.style.setProperty("--level", "0");
+  $("listen").setAttribute("aria-pressed", "false"); $("listen").textContent = "Listen";
+  if (wasSend) {
+    if (s.state === "error") { app.phase = "error"; setStatus(s.message || "Could not play audio", true); }
+    else { app.phase = "idle"; setStatus("Sent"); setTimeout(() => { if (app.phase === "idle" && !app.busy) setStatus(idleStatus()); }, 2500); }
+    return;
+  }
+  const r = await api("/api/result");
+  if (r.ok) showResult(r.body);
+  else { app.phase = s.state === "error" ? "error" : "idle"; setStatus(s.message || idleStatus(), s.state === "error"); }
+}
+
+/* ---------- result ---------- */
+function clearResult() {
+  $("out").textContent = ""; $("out-sr").textContent = ""; $("facts").textContent = "";
+  $("acc").hidden = true; setDetails(false);
+}
+function showResult(r) {
+  fillDetails(r);
+  $("acc").hidden = false;
+  if (r.ok) {
+    app.phase = "done";
+    setStatus("");
+    revealText(r.text);
+    showFacts(r);
+  } else {
+    app.phase = "error";
+    setStatus(r.message, true);                       // no decoded text on failure, ever
+    $("facts").textContent = "";
+  }
+}
+function revealText(text) {                           // each character resolves out of a soft blur
+  $("out-sr").textContent = text;
+  const out = $("out"); out.textContent = "";
+  Array.from(text).forEach((ch, i) => {
+    const s = document.createElement("span");
+    s.textContent = ch; s.style.animationDelay = Math.min(i * 25, 1800) + "ms";
+    out.appendChild(s);
+  });
+}
+function showFacts(r) {
+  const f = $("facts");
+  f.innerHTML = '<span class="t-success-check" data-state="out" aria-hidden="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none">' +
+    '<path d="M3 8.5l3.2 3.2L13 4.8" stroke="#E8FF5A" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg></span>' +
+    "<span>CRC</span>" + [r.bitrate + " bps", r.corrections + " corrected", r.duration_s + " s"]
+      .map((t) => '<span class="sep" aria-hidden="true">·</span><span>' + t + "</span>").join("");
+  const check = f.querySelector(".t-success-check");
+  void check.offsetWidth; check.setAttribute("data-state", "in");
+}
+
+/* ---------- details: accordion ---------- */
+function setDetails(open) {
+  $("acc").dataset.open = String(open);
+  $("details-btn").setAttribute("aria-expanded", String(open));
+  $("details").querySelector(".t-acc-panel-inner").inert = !open;
+}
+$("details-btn").onclick = () => setDetails($("acc").dataset.open !== "true");
+function fillDetails(r) {
+  $("spec").src = r.spectrogram_url + "?t=" + Date.now();
+  const rows = [
+    ["Start time", r.start_time_s == null ? "—" : r.start_time_s.toFixed(3) + " s"],
+    ["Correlation score", r.score.toFixed(2)],
+    ["Hamming(7,4)", r.hamming ? "on" : "off"],
+    ["Frequencies", r.f0 + " / " + r.f1 + " Hz"],
+  ];
+  $("kv").innerHTML = rows.map(([k, v]) => "<dt>" + k + "</dt><dd>" + v + "</dd>").join("");
+}
+
+/* ---------- signal canvas: two lanes, one per tone ---------- */
+const cv = $("scope"), ctx = cv.getContext("2d");
+let W = 0, H = 0, DPR = 1;
+function resize() {
+  DPR = window.devicePixelRatio || 1; W = cv.clientWidth; H = cv.clientHeight;
+  cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR); ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+addEventListener("resize", resize);
+
+const laneHi = () => H * 0.28, laneLo = () => H * 0.62;     // 2400 Hz (bit 1) above 1800 Hz (bit 0)
+
+function lanes(alpha, color) {
+  ctx.lineWidth = 1; ctx.strokeStyle = color || COLORS.dim;
+  for (const y of [laneHi(), laneLo()]) {
+    ctx.globalAlpha = alpha; ctx.beginPath(); ctx.moveTo(40, Math.round(y) + 0.5); ctx.lineTo(W, Math.round(y) + 0.5); ctx.stroke();
+  }
+  ctx.globalAlpha = 0.9; ctx.fillStyle = COLORS.dim; ctx.font = "12px " + MONO; ctx.textBaseline = "middle";
+  ctx.fillText("2400", 0, laneHi()); ctx.fillText("1800", 0, laneLo());
+  ctx.globalAlpha = 1;
+}
+function progressLine(frac, color) {
+  ctx.globalAlpha = 0.25; ctx.fillStyle = COLORS.text; ctx.fillRect(0, H - 9, W, 1);
+  ctx.globalAlpha = 1; ctx.fillStyle = color; ctx.fillRect(0, H - 9.5, W * Math.max(0, Math.min(1, frac)), 2);
+}
+
+function drawIdle(now) {
+  const a = reduceMotion.matches ? 0.4 : 0.28 + 0.2 * (0.5 + 0.5 * Math.sin(now / 1000 * Math.PI / 2));
+  lanes(a);
+}
+
+/* Sending: a 4 s window of the real symbol sequence scrolls past a fixed playhead.
+   A tick on the upper lane is a 1 (2400 Hz), on the lower lane a 0 (1800 Hz);
+   the diagonal is the preamble chirp sweeping 1000 -> 3000 Hz. */
+function drawSending(now) {
+  const s = app.send; if (!s) return;
+  const t = Math.min((now - s.t0) / 1000, s.duration_s);
+  const span = 4.0, mid = 40 + (W - 40) * 0.4, px = (W - 40) / span;
+  const tx = (sec) => mid + (sec - t) * px;
+  lanes(0.3);
+  const p0 = s.lead_s, p1 = s.lead_s + s.preamble_s, yH = laneHi(), yL = laneLo(), tick = 22;
+  ctx.save(); ctx.beginPath(); ctx.rect(40, 0, W - 40, H); ctx.clip();
+  if (tx(p1) > 40 && tx(p0) < W) {
+    ctx.strokeStyle = t >= p0 ? COLORS.accent : COLORS.dim; ctx.lineWidth = 2; ctx.globalAlpha = t >= p0 ? 1 : 0.6;
+    ctx.beginPath(); ctx.moveTo(tx(p0), yL + 26); ctx.lineTo(tx(p1), yH - 26); ctx.stroke(); ctx.globalAlpha = 1;
+  }
+  const first = Math.max(0, Math.floor((t - (mid - 40) / px - p1) / s.slot_s));
+  const last = Math.min(s.bits.length - 1, Math.ceil((t + (W - mid) / px - p1) / s.slot_s));
+  const bw = Math.max(2, s.symbol_s * px - 1.5);
+  for (let i = first; i <= last; i++) {
+    const t0 = p1 + i * s.slot_s, x = tx(t0), y = s.bits[i] ? yH : yL;
+    const played = t0 + s.symbol_s <= t, live = !played && t0 <= t;
+    ctx.fillStyle = played || live ? COLORS.accent : COLORS.dim;
+    ctx.globalAlpha = live ? 1 : played ? 0.85 : 0.55;
+    ctx.fillRect(x, y - tick / 2, bw, tick);
+  }
+  ctx.restore(); ctx.globalAlpha = 1;
+  ctx.fillStyle = COLORS.text; ctx.globalAlpha = 0.3; ctx.fillRect(Math.round(mid), 8, 1, H - 26); ctx.globalAlpha = 1;   // playhead
+  progressLine(t / s.duration_s, COLORS.accent);
+}
+
+/* Listening: the loudness at 1800 Hz and 2400 Hz in each 50 ms, drawn on the same two lanes.
+   The chirp shows up as a rising diagonal, then the message as ticks alternating between lanes. */
+function drawListening(now) {
+  lanes(0.3);
+  const h = app.hist, n = h.length, step = (W - 40) / 80, yH = laneHi(), yL = laneLo();
+  const floorOf = (k) => { if (n < 8) return 0; const v = h.map((x) => x[k]).sort((a, b) => a - b); return v[Math.floor(v.length * 0.25)]; };
+  const fl = { a0: floorOf("a0"), a1: floorOf("a1") };
+  const norm = (a, k) => Math.max(0, Math.min(1, (a - fl[k]) / (0.85 - fl[k] + 1e-6)));
+  const live = app.phase === "receiving";
+  const flash = app.flashAt < 0 ? 0 : Math.max(0, 1 - (now - app.flashAt) / 700);
+  ctx.save(); ctx.beginPath(); ctx.rect(40, 0, W - 40, H); ctx.clip();
+  for (let i = 0; i < n; i++) {
+    const x = W - (n - i) * step, v = h[i];
+    for (const [a, y] of [[norm(v.a1, "a1"), yH], [norm(v.a0, "a0"), yL]]) {
+      const len = 2 + a * 30;
+      ctx.globalAlpha = 0.25 + 0.75 * a;
+      ctx.fillStyle = live && a > 0.25 ? COLORS.accent : COLORS.text;
+      ctx.fillRect(x, y - len / 2, Math.max(2, step - 1), len);
+    }
+  }
+  ctx.restore(); ctx.globalAlpha = 1;
+  if (flash > 0) {                                             // one accent flash when the preamble is found
+    ctx.globalAlpha = flash * 0.9; ctx.fillStyle = COLORS.accent;
+    for (const y of [yH, yL]) ctx.fillRect(40, y - 1, W - 40, 2);
+    ctx.globalAlpha = 1;
+  }
+}
+function drawSettled() {
+  if (app.phase === "done") lanes(0.9, COLORS.accent); else lanes(0.3);
+}
+
+function frame(now) {
+  ctx.clearRect(0, 0, W, H);
+  if (app.phase === "sending") drawSending(now);
+  else if (app.phase === "listening" || app.phase === "receiving") drawListening(now);
+  else if (app.phase === "done" || app.phase === "error") drawSettled();
+  else drawIdle(now);
+  requestAnimationFrame(frame);
+}
+
+/* ---------- boot ---------- */
+(async function boot() {
+  resize(); movePill(false);
+  const c = await api("/api/config");
+  if (c.ok) {
+    app.maxPayload = c.body.max_payload;
+    $("proto-sum").textContent = c.body.summary;
+    $("proto-fp").textContent = "config " + c.body.fingerprint;
+  }
+  updateCounter();
+  setStatus(idleStatus());
+  requestAnimationFrame(frame);
+  $("msg").focus();
+})();
+</script>
+</body>
+</html>
