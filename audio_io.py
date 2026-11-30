@@ -88,30 +88,67 @@ def list_devices() -> str:
     return "\n".join(lines)
 
 
-def default_device(kind: str, device: int | str | None = None):
-    """Pick an input/output device.  kind is 'input' or 'output'.
+def candidate_devices(kind: str, device: int | str | None = None) -> list:
+    """Return ordered list of candidate devices to try, completely avoiding WDM-KS.
 
-    An explicit `device` wins.  Otherwise, on Windows, prefer the WASAPI host
-    API (modern, low latency, honours the 44.1 kHz request through its
-    auto-convert option); fall back to the system default.
-    Raises AudioError when there is no such device (e.g. no microphone).
+    Preference order:
+      1. Explicitly requested device (if provided)
+      2. Windows WASAPI (modern, auto-converted)
+      3. Windows DirectSound (standard shared mode, never exclusive-locks)
+      4. MME (legacy shared fallback)
     """
     sd = _sd()
     if device is not None:
-        return device
+        return [device]
+
+    candidates = []
+    seen = set()
+
+    def add(idx):
+        if idx is not None and idx >= 0 and idx not in seen:
+            try:
+                d = sd.query_devices(idx)
+                api = sd.query_hostapis(d["hostapi"])["name"]
+                if "WDM-KS" not in api:
+                    candidates.append(idx)
+                    seen.add(idx)
+            except Exception:
+                pass
+
     try:
-        for api in sd.query_hostapis():
-            if "WASAPI" in api["name"]:
-                idx = api["default_input_device" if kind == "input" else "default_output_device"]
-                if idx >= 0:
-                    return idx
-        idx = sd.default.device[0 if kind == "input" else 1]
-        if idx is not None and idx >= 0:
-            return idx
-        return sd.query_devices(kind=kind)["index"]
-    except Exception as exc:                    # sounddevice raises ValueError/PortAudioError
-        what = "Microphone" if kind == "input" else "Speaker"
-        raise AudioError(f"{what} not found") from exc
+        # 1. Preferred host APIs in priority order
+        for target in ("WASAPI", "DirectSound", "MME"):
+            for api in sd.query_hostapis():
+                if target.lower() in api["name"].lower():
+                    add(api["default_input_device" if kind == "input" else "default_output_device"])
+
+        # 2. Global sounddevice default (if not WDM-KS)
+        def_idx = sd.default.device[0 if kind == "input" else 1]
+        add(def_idx)
+
+        # 3. Any available non-WDM-KS device with appropriate channels
+        for i, d in enumerate(sd.query_devices()):
+            ch = d["max_input_channels" if kind == "input" else "max_output_channels"]
+            if ch > 0:
+                add(i)
+    except Exception:
+        pass
+
+    return candidates if candidates else [sd.query_devices(kind=kind)["index"]]
+
+
+def default_device(kind: str, device: int | str | None = None):
+    """Pick an input/output device.  kind is 'input' or 'output'.
+
+    An explicit `device` wins.  Otherwise, on Windows, prefer WASAPI,
+    DirectSound, or MME, completely avoiding WDM-KS.
+    Raises AudioError when there is no such device (e.g. no microphone).
+    """
+    devs = candidate_devices(kind, device)
+    if devs:
+        return devs[0]
+    what = "Microphone" if kind == "input" else "Speaker"
+    raise AudioError(f"{what} not found")
 
 
 def _stream_kwargs(device) -> dict:
@@ -128,19 +165,44 @@ def _stream_kwargs(device) -> dict:
 
 
 def play(samples, device=None, blocking: bool = True) -> None:
-    """Play mono float samples through the speaker at config.SAMPLE_RATE."""
+    """Play mono float samples through the speaker at config.SAMPLE_RATE.
+
+    Automatically closes the stream when finished, and falls back to
+    DirectSound / MME if WASAPI is busy or raises a driver error.
+    """
     sd = _sd()
-    dev = default_device("output", device)
-    try:
-        sd.play(np.asarray(samples, dtype=np.float32), config.SAMPLE_RATE, **_stream_kwargs(dev))
-        if blocking:
-            sd.wait()
-    except sd.PortAudioError as exc:
-        raise AudioError(f"Could not play audio: {exc}") from exc
+    candidates = candidate_devices("output", device)
+    last_err = None
+    data = np.asarray(samples, dtype=np.float32)
+
+    for dev in candidates:
+        try:
+            sd.play(data, config.SAMPLE_RATE, **_stream_kwargs(dev))
+            if blocking:
+                sd.wait()
+            return
+        except sd.PortAudioError as exc:
+            last_err = exc
+            try:
+                sd.stop()
+            except Exception:
+                pass
+            continue
+        finally:
+            if blocking:
+                try:
+                    sd.stop()
+                except Exception:
+                    pass
+
+    raise AudioError(f"Could not play audio: {last_err}") from last_err
 
 
 def stop_playback() -> None:
-    _sd().stop()
+    try:
+        _sd().stop()
+    except Exception:
+        pass
 
 
 class Recorder:
@@ -152,7 +214,7 @@ class Recorder:
 
     def __init__(self, device=None):
         self._sd = _sd()
-        self._dev = default_device("input", device)
+        self._dev = device
         self._blocks: list[np.ndarray] = []
         self._lock = threading.Lock()
         self.level = 0.0
@@ -166,15 +228,29 @@ class Recorder:
         self.level = rms(block)
 
     def start(self) -> None:
-        try:
-            self._stream = self._sd.InputStream(
-                samplerate=config.SAMPLE_RATE, channels=1, dtype="float32",
-                blocksize=int(config.SAMPLE_RATE * 0.05), callback=self._callback,
-                **_stream_kwargs(self._dev))
-            self._stream.start()
-        except self._sd.PortAudioError as exc:
-            raise AudioError(f"Could not open the microphone: {exc}") from exc
-        self.t0 = time.time()
+        last_err = None
+        for dev in candidate_devices("input", self._dev):
+            try:
+                self._stream = self._sd.InputStream(
+                    samplerate=config.SAMPLE_RATE, channels=1, dtype="float32",
+                    blocksize=int(config.SAMPLE_RATE * 0.05), callback=self._callback,
+                    **_stream_kwargs(dev))
+                self._stream.start()
+                self._dev = dev
+                self.t0 = time.time()
+                return
+            except self._sd.PortAudioError as exc:
+                last_err = exc
+                if self._stream is not None:
+                    try:
+                        self._stream.stop()
+                        self._stream.close()
+                    except Exception:
+                        pass
+                    self._stream = None
+                continue
+
+        raise AudioError(f"Could not open the microphone: {last_err}") from last_err
 
     def samples(self) -> np.ndarray:
         with self._lock:
@@ -197,9 +273,13 @@ class Recorder:
 
     def stop(self) -> np.ndarray:
         if self._stream is not None:
-            self._stream.stop()
-            self._stream.close()
+            try:
+                self._stream.stop()
+                self._stream.close()
+            except Exception:
+                pass
             self._stream = None
+        time.sleep(0.05)
         return self.samples()
 
 
